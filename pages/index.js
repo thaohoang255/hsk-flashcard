@@ -7,20 +7,17 @@ import {
 } from "../lib/progress";
 import { buildStudyRound, buildPractice, applyGrade, REPEATS } from "../lib/session";
 import { speak } from "../lib/speak";
+import {
+  LEVELS, buildLessons, lessonName, keysOf as keysOfLessons, lessonStats, lessonStatus, lessonCount,
+  describeRange as describeLessonRange, resolvePracticeKeys,
+} from "../lib/lessons";
 
 // ── Static lesson index ─────────────────────────────────────
 const BY_ID = Object.fromEntries(WORDS.map((w) => [w.id, w]));
-const LESSONS = [];
-for (const w of WORDS) {
-  let l = LESSONS.find((x) => x.level === w.level && x.lesson === w.lesson);
-  if (!l) LESSONS.push((l = { level: w.level, lesson: w.lesson, key: `${w.level}-${w.lesson}`, ids: [] }));
-  l.ids.push(w.id);
-}
-LESSONS.sort((a, b) => lessonKey(a.level, a.lesson) - lessonKey(b.level, b.lesson));
+const LESSONS = buildLessons(WORDS);
 const LESSON_BY_KEY = Object.fromEntries(LESSONS.map((l) => [l.key, l]));
-const LEVELS = [3, 4];
-const lessonName = (level, lesson) => `HSK ${level} · Lesson ${lesson}`;
-const keysOf = (level) => LESSONS.filter((l) => level === undefined || l.level === level).map((l) => l.key);
+const keysOf = (level) => keysOfLessons(LESSONS, level);
+const describeRange = (keys) => describeLessonRange(keys, LESSONS);
 
 // Stored status names stay forget / remind / easy so saved progress keeps working;
 // only the words people see changed.
@@ -60,41 +57,6 @@ const TopBar = ({ title, onBack, right }) => (
   </div>
 );
 
-// Counts of a lesson's words by status.
-const lessonStats = (l, progress) => {
-  const c = { easy: 0, remind: 0, forget: 0, fresh: 0 };
-  l.ids.forEach((id) => { c[progress[id]?.status || "fresh"]++; });
-  return c;
-};
-
-const lessonStatus = (c, total) => {
-  if (c.easy === total) return { text: `All ${total} words known`, tone: "is-done" };
-  if (c.fresh === total) return { text: "Not started", tone: "" };
-  const parts = [];
-  if (c.forget) parts.push(`${c.forget} forgot`);
-  if (c.remind) parts.push(`${c.remind} unsure`);
-  if (c.fresh) parts.push(`${c.fresh} new`);
-  return { text: parts.join(", "), tone: "is-active" };
-};
-
-// Practice range in words: "All HSK 3 + HSK 4 lessons 1-2"
-const describeRange = (keys) => {
-  const parts = LEVELS.map((lv) => {
-    const ns = keys.filter((k) => k.startsWith(`${lv}-`)).map((k) => +k.split("-")[1]).sort((a, b) => a - b);
-    if (!ns.length) return null;
-    if (ns.length === keysOf(lv).length) return `All of HSK ${lv}`;
-    const runs = [];
-    let a = ns[0], b = ns[0];
-    for (const n of ns.slice(1)) {
-      if (n === b + 1) b = n; else { runs.push(a === b ? `${a}` : `${a}-${b}`); a = b = n; }
-    }
-    runs.push(a === b ? `${a}` : `${a}-${b}`);
-    return `HSK ${lv} lesson${ns.length > 1 ? "s" : ""} ${runs.join(", ")}`;
-  }).filter(Boolean);
-  if (keys.length === LESSONS.length) return "All of HSK 3 and HSK 4";
-  return parts.join(" + ");
-};
-
 // ── App ─────────────────────────────────────────────────────
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -118,9 +80,7 @@ export default function App() {
     saveSettings(next);
   };
 
-  const practiceKeys = settings.practice || (settings.lastLesson
-    ? keysOf().filter((k) => lessonKey(...k.split("-").map(Number)) <= lessonKey(settings.lastLesson.level, settings.lastLesson.lesson))
-    : keysOf(3));
+  const practiceKeys = resolvePracticeKeys(settings, LESSONS);
 
   const startSession = (s) => { setSession({ i: 0, flipped: false, results: {}, ...s }); setScreen("session"); };
 
@@ -255,7 +215,7 @@ function StudyList({ level, setLevel, progress, last, open, back }) {
                 <span className="name">Lesson {l.lesson}</span>
                 <span className={`status ${st.tone}`}>{st.text}</span>
               </span>
-              <span className="count">{c.fresh === total ? `${total} words` : `${c.easy}/${total} known`}</span>
+              <span className="count">{lessonCount(c, total)}</span>
               <Icon d={ICON_NEXT} size={16} />
             </button>
           );
