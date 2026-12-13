@@ -84,7 +84,7 @@ export default function Home() {
   const remindIds = ready ? pile("remind") : [];
 
   const start = (title, ids, kind) =>
-    setSession({ title, kind, queue: shuffle(ids), i: 0, flipped: false, requeued: [], tally: { easy: 0, remind: 0, forget: 0 } });
+    setSession({ title, kind, queue: shuffle(ids), i: 0, flipped: false, requeued: [], results: {} });
 
   const openLesson = (l) => {
     if (lessonKey(l.level, l.lesson) > lessonKey(upTo.level, upTo.lesson) || !settings.upTo) {
@@ -107,7 +107,8 @@ export default function Home() {
       queue.splice(Math.min(s.i + 1 + REQUEUE_GAP, queue.length), 0, id);
       requeued = [...requeued, id];
     }
-    setSession({ ...s, queue, requeued, i: s.i + 1, flipped: false, tally: { ...s.tally, [status]: s.tally[status] + 1 } });
+    // results keeps each word's latest grade, so a word forgotten then known counts once.
+    setSession({ ...s, queue, requeued, i: s.i + 1, flipped: false, results: { ...s.results, [id]: status } });
   }, [session, progress]);
 
   const flip = useCallback(() => setSession((s) => (s && !s.flipped ? { ...s, flipped: true } : s)), []);
@@ -138,7 +139,7 @@ export default function Home() {
         {!ready ? null : session ? (
           <Study session={session} progress={progress} flip={flip} onGrade={onGrade}
             exit={() => setSession(null)}
-            reviewForgot={(ids) => start("Forgot", ids, "forget")} />
+            reviewAgain={(ids) => start("Review again", ids, "review")} />
         ) : (
           <HomeScreen
             level={level} setLevel={setLevel} progress={progress}
@@ -174,12 +175,12 @@ function HomeScreen({ level, setLevel, progress, upTo, setUpTo, practiceCount, f
       <section className="section" aria-labelledby="review-h">
         <h2 id="review-h" className="section-title">Review</h2>
         <div className="piles">
-          <button type="button" className="pile forget" onClick={() => review("forget")} disabled={!forgotIds.length}>
+          <button type="button" className={`pile forget${forgotIds.length ? "" : " is-empty"}`} onClick={() => review("forget")} disabled={!forgotIds.length}>
             <span className="n">{forgotIds.length}</span>
             <span className="l">Forgot</span>
             <span className="go">{forgotIds.length ? "Review now" : "Nothing yet"}</span>
           </button>
-          <button type="button" className="pile remind" onClick={() => review("remind")} disabled={!remindIds.length}>
+          <button type="button" className={`pile remind${remindIds.length ? "" : " is-empty"}`} onClick={() => review("remind")} disabled={!remindIds.length}>
             <span className="n">{remindIds.length}</span>
             <span className="l">Need to remind</span>
             <span className="go">{remindIds.length ? "Review now" : "Nothing yet"}</span>
@@ -248,8 +249,8 @@ function HomeScreen({ level, setLevel, progress, upTo, setUpTo, practiceCount, f
 }
 
 // ── Study session ───────────────────────────────────────────
-function Study({ session, flip, onGrade, exit, reviewForgot }) {
-  const { title, queue, i, flipped, tally } = session;
+function Study({ session, flip, onGrade, exit, reviewAgain }) {
+  const { title, queue, i, flipped, results } = session;
   const total = queue.length;
 
   if (!total) {
@@ -262,7 +263,9 @@ function Study({ session, flip, onGrade, exit, reviewForgot }) {
   }
 
   if (i >= total) {
-    const missed = [...new Set(session.requeued)];
+    const tally = { easy: 0, remind: 0, forget: 0 };
+    Object.values(results).forEach((st) => tally[st]++);
+    const again = Object.keys(results).filter((id) => results[id] !== "easy");
     return (
       <div className="done">
         <div>
@@ -275,17 +278,20 @@ function Study({ session, flip, onGrade, exit, reviewForgot }) {
           <div style={{ background: "var(--forget-bg)", color: "var(--forget)" }}><span className="n">{tally.forget}</span><span className="l">Forgot</span></div>
         </div>
         <div className="stack">
-          {missed.length > 0 && (
-            <button type="button" className="btn primary" onClick={() => reviewForgot(missed)}>Review the {missed.length} I forgot</button>
+          {again.length > 0 && (
+            <button type="button" className="btn primary" onClick={() => reviewAgain(again)}>
+              Review {again.length === 1 ? "this word" : `these ${again.length} words`} again
+            </button>
           )}
-          <button type="button" className={`btn${missed.length ? "" : " primary"}`} onClick={exit}>Back home</button>
+          <button type="button" className={`btn${again.length ? "" : " primary"}`} onClick={exit}>Back home</button>
         </div>
       </div>
     );
   }
 
   const w = BY_ID[queue[i]];
-  const size = w.h.length >= 4 ? " xlong" : w.h.length === 3 ? " long" : "";
+  // Long headwords (不但……而且……) shrink to fit the card instead of overflowing it.
+  const fit = { "--chars": Math.max(w.h.length, 2) };
 
   return (
     <>
@@ -303,7 +309,7 @@ function Study({ session, flip, onGrade, exit, reviewForgot }) {
         aria-label={flipped ? undefined : "Show answer"}
         onClick={flipped ? undefined : flip}
       >
-        <div className={`word han${size}`} lang="zh-CN">{w.h}</div>
+        <div className="word han" lang="zh-CN" style={fit}>{w.h}</div>
         {!flipped ? (
           <div className="hint">Tap to show the answer</div>
         ) : (
