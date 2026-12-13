@@ -3,9 +3,9 @@ import Head from "next/head";
 import WORDS from "../data/words.json";
 import {
   loadProgress, saveProgress, loadSettings, saveSettings,
-  grade as gradeWord, resetAll,
+  grade as gradeWord, resetAll, shuffle,
 } from "../lib/progress";
-import { createRound, answer, isDone, totalCards, roundView, firstPassTally, statusToSave } from "../lib/session";
+import { createRound, answer, isDone, totalCards, roundView, firstPassTally, statusToSave, splitParts, PART_SIZE } from "../lib/session";
 import { speak } from "../lib/speak";
 import {
   LEVELS, buildLessons, lessonName, keysOf as keysOfLessons, lessonStats, lessonStatus, lessonCount,
@@ -91,10 +91,15 @@ export default function App() {
     startSession({ kind: "study", lessonKey: l.key, title: lessonName(l.level, l.lesson), round: createRound(ids) });
   };
 
-  // Practice: every word in the picked lessons.
+  // Practice: every word in the picked lessons, shuffled, in parts of about 50 words.
+  const practicePart = (base, part) => {
+    const many = base.parts.length > 1;
+    startSession({ ...base, part, title: many ? `Practice · Part ${part + 1} of ${base.parts.length}` : "Practice",
+      round: createRound(base.parts[part], { shuffled: false }) });
+  };
   const practice = (keys) => {
     const ids = keys.flatMap((k) => LESSON_BY_KEY[k]?.ids || []);
-    startSession({ kind: "practice", keys, title: "Practice", subtitle: describeRange(keys), round: createRound(ids) });
+    practicePart({ kind: "practice", keys, subtitle: describeRange(keys), parts: splitParts(shuffle(ids)) }, 0);
   };
 
   const onGrade = useCallback((status) => {
@@ -135,6 +140,7 @@ export default function App() {
     body = (
       <Session session={session} progress={progress} flip={flip} onGrade={onGrade} exit={leaveSession}
         again={() => session.kind === "practice" ? practice(session.keys) : studyLesson(LESSON_BY_KEY[session.lessonKey])}
+        nextPart={() => practicePart(session, session.part + 1)}
         startOver={() => studyLesson(LESSON_BY_KEY[session.lessonKey], { all: true })} />
     );
   } else if (screen === "study") {
@@ -267,7 +273,10 @@ function PracticePicker({ keys, setKeys, start, back }) {
         </section>
       ))}
       <div className="picker-bar">
-        <div className="range">{total ? describeRange(keys) : "Pick at least one lesson"}</div>
+        <div className="range">
+          {total ? describeRange(keys) : "Pick at least one lesson"}
+          {total > PART_SIZE && <span className="parts">In {Math.ceil(total / PART_SIZE)} parts of about {PART_SIZE} words</span>}
+        </div>
         <button type="button" className="btn primary" disabled={!total} onClick={start}>
           {total ? `Shuffle ${total} words` : "Shuffle"}
         </button>
@@ -277,7 +286,7 @@ function PracticePicker({ keys, setKeys, start, back }) {
 }
 
 // ── Session (Study round or Practice) ───────────────────────
-function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
+function Session({ session, progress, flip, onGrade, exit, again, startOver, nextPart }) {
   const { title, round, flipped, kind, added } = session;
   const view = roundView(round);
 
@@ -291,10 +300,20 @@ function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
       primary = { label: "Start over", onClick: startOver };
       secondary = { label: "Back to lessons", onClick: exit };
     } else {
-      headline = "Practice done";
-      sub = `${session.subtitle}: all ${view.words} words known.`;
-      primary = { label: "Practice again", onClick: again };
-      secondary = { label: "Change range", onClick: exit };
+      const { parts, part } = session;
+      const next = parts[part + 1];
+      if (next) {
+        const left = parts.slice(part + 1).reduce((n, p) => n + p.length, 0);
+        headline = `Part ${part + 1} of ${parts.length} done`;
+        sub = `All ${view.words} words known. ${left} words left in ${session.subtitle}.`;
+        primary = { label: `Next ${next.length} words`, onClick: nextPart };
+        secondary = { label: "Stop here", onClick: exit };
+      } else {
+        headline = "Practice done";
+        sub = parts.length > 1 ? `You went through all ${parts.length} parts of ${session.subtitle}.` : `${session.subtitle}: all ${view.words} words known.`;
+        primary = { label: "Practice again", onClick: again };
+        secondary = { label: "Change range", onClick: exit };
+      }
     }
     return (
       <div className="done">

@@ -220,3 +220,16 @@ test("leaving early: a forgotten word known once is saved as Unsure, not known",
   assert.equal(statusToSave(done, "w0", "easy"), "easy");
   assert.equal(statusToSave(r, "w1", "forget"), "forget");
 });
+
+test("Practice parts: about 50 words each, as even as possible, every word once", async () => {
+  const { splitParts } = await import("../lib/session.js");
+  for (const n of [0, 1, 49, 50, 51, 99, 100, 101, 120, 345, 627, 1042]) {
+    const parts = splitParts(ids(n));
+    assert.equal(parts.length, Math.ceil(n / 50), `${n} words`);
+    assert.deepEqual(parts.flat(), ids(n));
+    const sizes = parts.map((p) => p.length);
+    if (n) assert.ok(Math.max(...sizes) <= 50 && Math.max(...sizes) - Math.min(...sizes) <= 1, `${n}: ${sizes}`);
+  }
+  assert.deepEqual(splitParts(ids(120)).map((p) => p.length), [40, 40, 40]);
+  assert.equal(splitParts(["a", "a", "b"]).flat().length, 2);
+});

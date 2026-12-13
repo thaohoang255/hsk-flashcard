@@ -143,3 +143,5 @@ button:focus-visible, a:focus-visible, select:focus-visible { outline: 2px solid
 .btn.primary { background: var(--fg); color: #fafaf7; border-color: var(--fg); }
 .btn.primary:disabled { background: #b5b5aa; border-color: #b5b5aa; opacity: 1; }
 .stack { display: flex; flex-direction: column; gap: 8px; }
+
+.picker-bar .range .parts { display: block; font-size: 12px; color: var(--muted-fg); margin-top: 2px; }
