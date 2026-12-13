@@ -22,10 +22,12 @@ const LEVELS = [3, 4];
 const lessonName = (level, lesson) => `HSK ${level} · Lesson ${lesson}`;
 const keysOf = (level) => LESSONS.filter((l) => level === undefined || l.level === level).map((l) => l.key);
 
+// Stored status names stay forget / remind / easy so saved progress keeps working;
+// only the words people see changed.
 const GRADES = [
-  { status: "forget", label: "Forgot", key: "1" },
-  { status: "remind", label: "Need to remind", key: "2" },
-  { status: "easy", label: "Easy", key: "3" },
+  { status: "forget", label: "Forgot", key: "1", icon: ["M18 6 6 18", "m6 6 12 12"] },
+  { status: "remind", label: "Unsure", key: "2", icon: ["M7.5 8a4.5 4.5 0 1 1 6.5 4c-1.3.7-2 1.6-2 3", "M12 20h.01"] },
+  { status: "easy", label: "Know it", key: "3", icon: ["M20 6 9 17l-5-5"] },
 ];
 
 // ── Icons (Lucide, stroke) ──────────────────────────────────
@@ -66,11 +68,11 @@ const lessonStats = (l, progress) => {
 };
 
 const lessonStatus = (c, total) => {
-  if (c.easy === total) return { text: `Done. All ${total} words easy`, tone: "is-done" };
+  if (c.easy === total) return { text: `All ${total} words known`, tone: "is-done" };
   if (c.fresh === total) return { text: "Not started", tone: "" };
   const parts = [];
   if (c.forget) parts.push(`${c.forget} forgot`);
-  if (c.remind) parts.push(`${c.remind} to remind`);
+  if (c.remind) parts.push(`${c.remind} unsure`);
   if (c.fresh) parts.push(`${c.fresh} new`);
   return { text: parts.join(", "), tone: "is-active" };
 };
@@ -253,7 +255,7 @@ function StudyList({ level, setLevel, progress, last, open, back }) {
                 <span className="name">Lesson {l.lesson}</span>
                 <span className={`status ${st.tone}`}>{st.text}</span>
               </span>
-              <span className="count">{c.fresh === total ? `${total} words` : `${c.easy}/${total} easy`}</span>
+              <span className="count">{c.fresh === total ? `${total} words` : `${c.easy}/${total} known`}</span>
               <Icon d={ICON_NEXT} size={16} />
             </button>
           );
@@ -325,11 +327,11 @@ function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
       const left = l.ids.length - c.easy;
       if (left === 0) {
         headline = "Lesson done";
-        sub = `All ${l.ids.length} words are easy.`;
+        sub = `All ${l.ids.length} words are known.`;
         primary = { label: "Start over", onClick: startOver };
       } else {
         headline = total ? "Round done" : "Nothing to study";
-        sub = `${c.easy} of ${l.ids.length} words are easy now.`;
+        sub = `${c.easy} of ${l.ids.length} words known now.`;
         primary = { label: `Study the ${left} word${left === 1 ? "" : "s"} left`, onClick: again };
       }
       secondary = { label: "Back to lessons", onClick: exit };
@@ -348,9 +350,9 @@ function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
         </div>
         {total > 0 && (
           <div className="tally">
-            <div className="t-easy"><span className="n">{tally.easy}</span><span className="l">Easy</span></div>
-            <div className="t-remind"><span className="n">{tally.remind}</span><span className="l">Need to remind</span></div>
-            <div className="t-forget"><span className="n">{tally.forget}</span><span className="l">Forgot</span></div>
+            {GRADES.map((g) => (
+              <div key={g.status} className={`t-${g.status}`}><span className="n">{tally[g.status]}</span><span className="l">{g.label}</span></div>
+            ))}
           </div>
         )}
         <div className="stack">
@@ -358,7 +360,7 @@ function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
           <button type="button" className="btn" onClick={secondary.onClick}>{secondary.label}</button>
         </div>
         {kind === "study" && primary.onClick === again && (
-          <div className="note">Next round shows forgot words {REPEATS.forget} times and need-to-remind words {REPEATS.remind} times.</div>
+          <div className="note">Next round shows forgotten words {REPEATS.forget} times and unsure words {REPEATS.remind} times.</div>
         )}
       </div>
     );
@@ -407,11 +409,12 @@ function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
       <div className="grades">
         {GRADES.map((g) => (
           <button key={g.status} type="button" className={`grade ${g.status}`} disabled={!flipped} onClick={() => onGrade(g.status)}>
-            {g.label}
+            <Icon d={g.icon} size={20} />
+            <span>{g.label}</span>
           </button>
         ))}
       </div>
-      <div className="keys">Space to flip · 1 Forgot · 2 Need to remind · 3 Easy</div>
+      <div className="keys">Space to flip · 1 Forgot · 2 Unsure · 3 Know it</div>
     </>
   );
 }
