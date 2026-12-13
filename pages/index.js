@@ -3,9 +3,9 @@ import Head from "next/head";
 import WORDS from "../data/words.json";
 import {
   loadProgress, saveProgress, loadSettings, saveSettings,
-  grade as gradeWord, resetAll, lessonKey, shuffle,
+  grade as gradeWord, resetAll,
 } from "../lib/progress";
-import { buildStudyRound, buildPractice, applyGrade, REPEATS } from "../lib/session";
+import { createRound, answer, isDone, totalCards, roundView, firstPassTally, statusToSave } from "../lib/session";
 import { speak } from "../lib/speak";
 import {
   LEVELS, buildLessons, lessonName, keysOf as keysOfLessons, lessonStats, lessonStatus, lessonCount,
@@ -82,28 +82,32 @@ export default function App() {
 
   const practiceKeys = resolvePracticeKeys(settings, LESSONS);
 
-  const startSession = (s) => { setSession({ i: 0, flipped: false, results: {}, ...s }); setScreen("session"); };
+  const startSession = (s) => { setSession({ flipped: false, added: 0, ...s }); setScreen("session"); };
 
+  // Study: the words in the lesson you don't know yet (or all of them for Start over).
   const studyLesson = (l, { all = false } = {}) => {
     updateSettings({ lastLesson: { level: l.level, lesson: l.lesson } });
-    const queue = all ? shuffle(l.ids) : buildStudyRound(l.ids, progress);
-    startSession({ kind: "study", lessonKey: l.key, title: lessonName(l.level, l.lesson), queue });
+    const ids = all ? l.ids : l.ids.filter((id) => progress[id]?.status !== "easy");
+    startSession({ kind: "study", lessonKey: l.key, title: lessonName(l.level, l.lesson), round: createRound(ids) });
   };
 
+  // Practice: every word in the picked lessons.
   const practice = (keys) => {
-    const ids = keys.flatMap((k) => LESSON_BY_KEY[k].ids);
-    startSession({ kind: "practice", keys, title: "Practice", subtitle: describeRange(keys), queue: buildPractice(ids) });
+    const ids = keys.flatMap((k) => LESSON_BY_KEY[k]?.ids || []);
+    startSession({ kind: "practice", keys, title: "Practice", subtitle: describeRange(keys), round: createRound(ids) });
   };
 
   const onGrade = useCallback((status) => {
     const s = session;
-    if (!s || !s.flipped || s.i >= s.queue.length) return;
-    const id = s.queue[s.i];
-    const nextProgress = gradeWord(progress, id, status);
+    if (!s || !s.flipped || isDone(s.round)) return;
+    const id = s.round.current;
+    const round = answer(s.round, status);
+    const nextProgress = gradeWord(progress, id, statusToSave(round, id, status));
     saveProgress(nextProgress);
     setProgress(nextProgress);
-    // results keeps each word's latest grade in this round, so a word counts once.
-    setSession({ ...s, queue: applyGrade(s.queue, s.i, id, status), i: s.i + 1, flipped: false, results: { ...s.results, [id]: status } });
+    // Cards this answer added to the round (Forgot +2, Unsure +1), shown next to the count.
+    const added = totalCards(round) - totalCards(s.round);
+    setSession({ ...s, round, flipped: false, added });
   }, [session, progress]);
 
   const flip = useCallback(() => setSession((s) => (s && !s.flipped ? { ...s, flipped: true } : s)), []);
@@ -116,7 +120,7 @@ export default function App() {
     const onKey = (e) => {
       if (e.target.closest?.("select, input, textarea")) return;
       if (e.key === "Escape") return leaveSession();
-      if (session.i >= session.queue.length) return;
+      if (isDone(session.round)) return;
       if ((e.key === " " || e.key === "Enter") && !session.flipped) { e.preventDefault(); flip(); }
       const g = GRADES.find((x) => x.key === e.key);
       if (g && session.flipped) onGrade(g.status);
@@ -274,31 +278,22 @@ function PracticePicker({ keys, setKeys, start, back }) {
 
 // ── Session (Study round or Practice) ───────────────────────
 function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
-  const { title, queue, i, flipped, results, kind } = session;
-  const total = queue.length;
+  const { title, round, flipped, kind, added } = session;
+  const view = roundView(round);
 
-  if (i >= total) {
-    const tally = { easy: 0, remind: 0, forget: 0 };
-    Object.values(results).forEach((st) => tally[st]++);
+  if (isDone(round)) {
+    const tally = firstPassTally(round);
     let headline, sub, primary, secondary;
     if (kind === "study") {
       const l = LESSON_BY_KEY[session.lessonKey];
-      const c = lessonStats(l, progress);
-      const left = l.ids.length - c.easy;
-      if (left === 0) {
-        headline = "Lesson done";
-        sub = `All ${l.ids.length} words are known.`;
-        primary = { label: "Start over", onClick: startOver };
-      } else {
-        headline = total ? "Round done" : "Nothing to study";
-        sub = `${c.easy} of ${l.ids.length} words known now.`;
-        primary = { label: `Study the ${left} word${left === 1 ? "" : "s"} left`, onClick: again };
-      }
+      headline = "Lesson done";
+      sub = view.words ? `You know all ${l.ids.length} words in this lesson.` : `You already know all ${l.ids.length} words in this lesson.`;
+      primary = { label: "Start over", onClick: startOver };
       secondary = { label: "Back to lessons", onClick: exit };
     } else {
       headline = "Practice done";
-      sub = session.subtitle;
-      primary = { label: "Shuffle again", onClick: again };
+      sub = `${session.subtitle}: all ${view.words} words known.`;
+      primary = { label: "Practice again", onClick: again };
       secondary = { label: "Change range", onClick: exit };
     }
     return (
@@ -308,32 +303,44 @@ function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
           <h2>{headline}</h2>
           <div className="done-sub">{sub}</div>
         </div>
-        {total > 0 && (
-          <div className="tally">
-            {GRADES.map((g) => (
-              <div key={g.status} className={`t-${g.status}`}><span className="n">{tally[g.status]}</span><span className="l">{g.label}</span></div>
-            ))}
+        {view.words > 0 && (
+          <div className="tally-block">
+            <div className="tally-k">First answers this round</div>
+            <div className="tally">
+              {GRADES.map((g) => (
+                <div key={g.status} className={`t-${g.status}`}><span className="n">{tally[g.status]}</span><span className="l">{g.label}</span></div>
+              ))}
+            </div>
+            <div className="note">{round.answered} cards in total</div>
           </div>
         )}
         <div className="stack">
           <button type="button" className="btn primary" onClick={primary.onClick}>{primary.label}</button>
           <button type="button" className="btn" onClick={secondary.onClick}>{secondary.label}</button>
         </div>
-        {kind === "study" && primary.onClick === again && (
-          <div className="note">Next round shows forgotten words {REPEATS.forget} times and unsure words {REPEATS.remind} times.</div>
-        )}
       </div>
     );
   }
 
-  const w = BY_ID[queue[i]];
+  const w = BY_ID[round.current];
+  // On a review card, say why the word is back so it doesn't look like a mistake.
+  const againText = view.reason === "forget" ? "Again · you forgot this one"
+    : view.reason === "remind" ? "Again · you were unsure"
+    : "Again · one more time to be sure";
   // Long headwords (不但……而且……) shrink to fit the card instead of overflowing it.
   const fit = { "--chars": Math.max(w.h.length, 2) };
 
   return (
     <>
-      <TopBar onBack={exit} title={<div className="label">{title}</div>} right={<div className="pos">{i + 1}/{total}</div>} />
-      <div className="progress" aria-hidden="true"><span style={{ transform: `scaleX(${i / total})` }} /></div>
+      <TopBar onBack={exit} title={<div className="label">{title}</div>}
+        right={
+          <div className="pos" aria-label={`Card ${view.card} of ${view.total}`}>
+            {added > 0 && <span className="added" key={view.card}>+{added}</span>}
+            <span>{`${view.card}/${view.total}`}</span>
+          </div>
+        } />
+      {/* The bar fills with words known, so it only moves forward even when cards are added. */}
+      <div className="progress" aria-label={`${view.known} of ${view.words} words known`}><span style={{ transform: `scaleX(${view.known / view.words})` }} /></div>
 
       <div
         className={`card${flipped ? "" : " front"}`}
@@ -342,6 +349,7 @@ function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
         aria-label={flipped ? undefined : "Show answer"}
         onClick={flipped ? undefined : flip}
       >
+        {view.review && <div className="again">{againText}</div>}
         <div className="word han" lang="zh-CN" style={fit}>{w.h}</div>
         {!flipped ? (
           <div className="hint">Tap to show the answer</div>

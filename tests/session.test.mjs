@@ -1,158 +1,222 @@
-// Study rounds and Practice queues: which cards come up, how often, and in what order.
+// A round of Study or Practice: first pass through every word, then Anki-style review
+// until every word is known.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildStudyRound, buildPractice, applyGrade, REPEATS } from "../lib/session.js";
+import { createRound, answer, isDone, inFirstPass, totalCards, roundView, firstPassTally } from "../lib/session.js";
 
-const count = (q, id) => q.filter((x) => x === id).length;
-const noBackToBack = (q) => q.every((x, i) => i === 0 || x !== q[i - 1]);
 const ids = (n) => Array.from({ length: n }, (_, i) => `w${i}`);
-const st = (status) => ({ status, seen: 1, lapses: 0, last: 0 });
-const STATUSES = ["forget", "remind", "easy"];
+const G = ["forget", "remind", "easy"];
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
+const fixed = (n) => createRound(ids(n), { shuffled: false });
 
-test("new words appear once in a study round", () => {
-  const q = buildStudyRound(ids(10), {});
-  assert.equal(q.length, 10);
-  ids(10).forEach((id) => assert.equal(count(q, id), 1));
-});
-
-test("Unsure words appear twice in a study round", () => {
-  const q = buildStudyRound(ids(6), Object.fromEntries(ids(6).map((id) => [id, st("remind")])));
-  ids(6).forEach((id) => assert.equal(count(q, id), REPEATS.remind));
-});
-
-test("Forgot words appear three times in a study round", () => {
-  const q = buildStudyRound(ids(6), Object.fromEntries(ids(6).map((id) => [id, st("forget")])));
-  ids(6).forEach((id) => assert.equal(count(q, id), REPEATS.forget));
-});
-
-test("Know it words are left out of a study round", () => {
-  const q = buildStudyRound(["a", "b", "c"], { a: st("easy"), b: st("remind") });
-  assert.equal(count(q, "a"), 0);
-  assert.ok(q.includes("b") && q.includes("c"));
-});
-
-test("a mixed lesson has the right number of cards", () => {
-  const p = { w0: st("forget"), w1: st("forget"), w2: st("remind"), w3: st("easy") };
-  const q = buildStudyRound(ids(8), p); // 2×3 + 1×2 + 4 new = 12
-  assert.equal(q.length, 12);
-});
-
-test("a lesson where every word is known gives an empty round", () => {
-  assert.deepEqual(buildStudyRound(["a", "b"], { a: st("easy"), b: st("easy") }), []);
-});
-
-test("an empty lesson gives an empty round", () => {
-  assert.deepEqual(buildStudyRound([], {}), []);
-});
-
-test("a study round never shows the same word twice in a row", () => {
-  for (let t = 0; t < 500; t++) {
-    const list = ids(1 + Math.floor(Math.random() * 12));
-    const p = Object.fromEntries(list.map((id) => [id, st(pick(STATUSES))]));
-    assert.ok(noBackToBack(buildStudyRound(list, p)));
+// Play a round to the end. grade(id, nthShowing, round) decides each answer.
+const play = (r, grade, max = 5000) => {
+  const shown = [], counts = {};
+  while (!isDone(r)) {
+    const id = r.current;
+    counts[id] = (counts[id] || 0) + 1;
+    shown.push({ id, view: roundView(r), first: inFirstPass(r) });
+    r = answer(r, grade(id, counts[id], r));
+    if (shown.length > max) throw new Error("round did not end");
   }
+  return { r, shown, counts };
+};
+
+test("a round starts at the first word with nothing answered", () => {
+  const r = fixed(5);
+  assert.equal(r.current, "w0");
+  assert.deepEqual(roundView(r), { card: 1, total: 5, words: 5, known: 0, review: false, reason: undefined });
 });
 
-test("a single forgotten word still comes up", () => {
-  const q = buildStudyRound(["a", "b"], { a: st("forget"), b: st("easy") });
-  assert.ok(q.includes("a"));
-  assert.ok(noBackToBack(q));
+test("the first pass shows every word once, in shuffled order", () => {
+  const { shown } = play(createRound(ids(30)), (id, n) => (n === 1 ? "forget" : "easy"));
+  const firstPass = shown.filter((s) => s.first).map((s) => s.id);
+  assert.equal(firstPass.length, 30);
+  assert.equal(new Set(firstPass).size, 30);
 });
 
-test("building a round does not change the inputs", () => {
-  const list = ids(5), p = { w0: st("forget") };
-  const l2 = [...list], p2 = structuredClone(p);
-  buildStudyRound(list, p);
-  assert.deepEqual(list, l2);
-  assert.deepEqual(p, p2);
+test("nothing comes back during the first pass, whatever you press", () => {
+  const { shown } = play(createRound(ids(20)), (id, n) => (n > 5 ? "easy" : pick(G)));
+  const firstPass = shown.filter((s) => s.first).map((s) => s.id);
+  assert.equal(new Set(firstPass).size, firstPass.length);
 });
 
-test("a word with an unknown saved status is treated as new", () => {
-  const q = buildStudyRound(["a"], { a: { status: "weird" } });
-  assert.deepEqual(q, ["a"]);
+test("a forgotten word only comes back after every word has been seen once", () => {
+  const { shown } = play(fixed(10), (id, n) => (id === "w0" && n === 1 ? "forget" : "easy"));
+  assert.deepEqual(shown.map((s) => s.id).slice(0, 11), [...ids(10), "w0"]);
 });
 
-test("practice shows every picked word exactly once", () => {
-  const list = ids(40);
-  const q = buildPractice(list);
-  assert.equal(q.length, 40);
-  assert.deepEqual([...q].sort(), [...list].sort());
+test("knowing every word the first time ends the round after one pass", () => {
+  const { r, shown } = play(createRound(ids(12)), () => "easy");
+  assert.equal(shown.length, 12);
+  assert.equal(r.answered, 12);
 });
 
-test("Know it removes that word's later repeats", () => {
-  const q = applyGrade(["a", "b", "a", "c", "a"], 0, "a", "easy");
-  assert.deepEqual(q, ["a", "b", "c"]);
+test("Forgot adds two cards to the count, Unsure adds one, Know it adds none", () => {
+  let r = fixed(5);
+  r = answer(r, "forget"); assert.equal(totalCards(r), 7);
+  r = answer(r, "remind"); assert.equal(totalCards(r), 8);
+  r = answer(r, "easy"); assert.equal(totalCards(r), 8);
 });
 
-test("Know it does not touch cards already shown", () => {
-  const q = applyGrade(["a", "b", "a", "b"], 2, "a", "easy");
-  assert.deepEqual(q.slice(0, 3), ["a", "b", "a"]);
+test("a word forgotten once and then known shows three times in all", () => {
+  const { counts } = play(fixed(6), (id, n) => (id === "w2" && n === 1 ? "forget" : "easy"));
+  assert.equal(counts.w2, 3);
 });
 
-test("Unsure leaves the rest of the round as it was", () => {
-  const q0 = ["a", "b", "c", "a"];
-  assert.deepEqual(applyGrade(q0, 0, "a", "remind"), q0);
+test("a word you were unsure of and then knew shows twice", () => {
+  const { counts } = play(fixed(6), (id, n) => (id === "w2" && n === 1 ? "remind" : "easy"));
+  assert.equal(counts.w2, 2);
 });
 
-test("Forgot brings a word back after four more cards", () => {
-  const q = applyGrade(["a", "b", "c", "d", "e", "f", "g"], 0, "a", "forget");
-  assert.deepEqual(q, ["a", "b", "c", "d", "e", "a", "f", "g"]);
+test("Forgot needs Know it twice in a row: forgetting again starts it over", () => {
+  const seq = ["forget", "easy", "forget", "easy", "easy"];
+  const { counts } = play(fixed(4), (id, n) => (id === "w0" ? seq[n - 1] : "easy"));
+  assert.equal(counts.w0, 5);
 });
 
-test("Forgot does not add a copy when the word is still coming up", () => {
-  const q0 = ["a", "b", "c", "a"];
-  assert.deepEqual(applyGrade(q0, 0, "a", "forget"), q0);
+test("Unsure on a review keeps the word in the round", () => {
+  const seq = ["remind", "remind", "remind", "easy"];
+  const { counts } = play(fixed(4), (id, n) => (id === "w1" ? seq[n - 1] : "easy"));
+  assert.equal(counts.w1, 4);
 });
 
-test("Forgot on the very last card lets the round end", () => {
-  const q = applyGrade(["b", "a"], 1, "a", "forget");
-  assert.deepEqual(q, ["b", "a"]);
+test("Unsure on a forgotten word does not count as a step forward", () => {
+  const seq = ["forget", "remind", "easy", "easy"];
+  const { counts } = play(fixed(4), (id, n) => (id === "w0" ? seq[n - 1] : "easy"));
+  assert.equal(counts.w0, 4);
 });
 
-test("Forgot stops bringing a word back after three showings", () => {
-  const q = applyGrade(["a", "b", "a", "c", "a", "d"], 4, "a", "forget");
-  assert.equal(count(q, "a"), 3);
-});
-
-test("Forgot near the end puts the word at the end of the round", () => {
-  const q = applyGrade(["a", "b", "c"], 0, "a", "forget");
-  assert.deepEqual(q, ["a", "b", "c", "a"]);
-});
-
-test("Know it never leaves two copies of a word side by side", () => {
-  const q = applyGrade(["x", "a", "x", "a"], 0, "x", "easy");
-  assert.ok(noBackToBack(q));
-});
-
-test("grading does not change the queue it is given", () => {
-  const q0 = ["a", "b", "a"];
-  applyGrade(q0, 0, "a", "easy");
-  assert.deepEqual(q0, ["a", "b", "a"]);
-});
-
-test("every study round ends, whatever you press", () => {
-  for (let t = 0; t < 1000; t++) {
-    const list = ids(1 + Math.floor(Math.random() * 30));
-    const p = Object.fromEntries(list.map((id) => [id, st(pick(STATUSES))]));
-    let q = buildStudyRound(list, p), i = 0;
-    while (i < q.length) { q = applyGrade(q, i, q[i], pick(STATUSES)); i++; assert.ok(i < 400, "round did not end"); }
-  }
-});
-
-test("no word is shown more than three times in a round, even if always forgotten", () => {
+test("the round ends only when every word's last answer is Know it", () => {
   for (let t = 0; t < 300; t++) {
-    const list = ids(1 + Math.floor(Math.random() * 10));
-    const p = Object.fromEntries(list.map((id) => [id, st(pick(STATUSES))]));
-    let q = buildStudyRound(list, p), i = 0;
-    while (i < q.length) { q = applyGrade(q, i, q[i], "forget"); i++; }
-    list.forEach((id) => assert.ok(count(q, id) <= 3));
-    assert.ok(noBackToBack(q));
+    const { r, shown } = play(createRound(ids(1 + Math.floor(Math.random() * 25))), (id, n) => (n > 6 ? "easy" : pick(G)));
+    new Set(shown.map((s) => s.id)).forEach((id) => assert.equal(r.last[id], "easy"));
   }
 });
 
-test("a word forgotten in Practice comes back once in the same run", () => {
-  let q = ["a", "b", "c", "d", "e", "f"];
-  q = applyGrade(q, 0, "a", "forget");
-  assert.equal(count(q, "a"), 2);
+test("the count you see always matches the cards you actually get", () => {
+  for (let t = 0; t < 300; t++) {
+    const { r, shown } = play(createRound(ids(1 + Math.floor(Math.random() * 25))), (id, n) => (n > 5 ? "easy" : pick(G)));
+    assert.equal(shown.at(-1).view.total, r.answered);
+    shown.forEach((s, i) => assert.equal(s.view.card, i + 1));
+  }
+});
+
+test("on the first pass the count grows by exactly what each answer adds", () => {
+  let r = createRound(ids(15));
+  while (inFirstPass(r)) {
+    const before = totalCards(r), g = pick(G);
+    r = answer(r, g);
+    assert.equal(totalCards(r) - before, { forget: 2, remind: 1, easy: 0 }[g]);
+  }
+});
+
+test("the same word never shows twice in a row while other words are waiting", () => {
+  for (let t = 0; t < 300; t++) {
+    const { shown } = play(createRound(ids(2 + Math.floor(Math.random() * 20))), (id, n) => (n > 5 ? "easy" : pick(G)));
+    shown.forEach((s, i) => {
+      if (i && s.id === shown[i - 1].id) {
+        const v = s.view; // only allowed when it was the last word left
+        assert.ok(v.known >= v.words - 1, `repeat of ${s.id} while others were waiting`);
+      }
+    });
+  }
+});
+
+test("a word forgotten on review comes back after at least three other cards when others are waiting", () => {
+  const once = new Set();
+  const { shown } = play(fixed(10), (id, n) => {
+    if (n === 1) return "forget";
+    if (id === "w0" && !once.has(id)) { once.add(id); return "forget"; }
+    return "easy";
+  });
+  const at = shown.map((s) => s.id).reduce((a, id, i) => (id === "w0" ? [...a, i] : a), []);
+  assert.ok(at[2] - at[1] > 3, `came back after ${at[2] - at[1] - 1} cards`);
+});
+
+test("review words come back in the order you missed them", () => {
+  const { shown } = play(fixed(8), (id, n) => (n === 1 && ["w2", "w5", "w7"].includes(id) ? "forget" : "easy"));
+  assert.deepEqual(shown.slice(8, 11).map((s) => s.id), ["w2", "w5", "w7"]);
+});
+
+test("review cards are marked, first-pass cards are not", () => {
+  const { shown } = play(fixed(3), (id, n) => (id === "w1" && n === 1 ? "forget" : "easy"));
+  assert.deepEqual(shown.map((s) => s.view.review), [false, false, false, true, true]);
+  assert.equal(shown[3].view.reason, "forget");
+  assert.equal(shown[4].view.reason, "easy");
+});
+
+test("the known count only goes up and ends at the number of words", () => {
+  const { shown, r } = play(createRound(ids(20)), (id, n) => (n > 3 ? "easy" : pick(G)));
+  shown.forEach((s, i) => i && assert.ok(s.view.known >= shown[i - 1].view.known));
+  assert.equal(roundView(r).known, 20);
+});
+
+test("an empty round is already done", () => {
+  const r = createRound([]);
+  assert.equal(isDone(r), true);
+  assert.equal(totalCards(r), 0);
+});
+
+test("a one-word round works, including forgetting it", () => {
+  const { counts, shown } = play(createRound(["a"]), (id, n) => (n === 1 ? "forget" : "easy"));
+  assert.equal(counts.a, 3);
+  assert.equal(shown.length, 3);
+});
+
+test("repeated ids in a pick are studied once", () => {
+  assert.equal(createRound(["a", "b", "a", "b", "c"]).order.length, 3);
+});
+
+test("answering does not change the round it is given", () => {
+  const r = fixed(3);
+  const copy = structuredClone(r);
+  answer(r, "forget");
+  assert.deepEqual(r, copy);
+});
+
+test("an unknown answer is ignored", () => {
+  const r = fixed(3);
+  assert.equal(answer(r, "maybe"), r);
+});
+
+test("answering a finished round does nothing", () => {
+  const { r } = play(fixed(2), () => "easy");
+  assert.equal(answer(r, "forget"), r);
+});
+
+test("the first-pass summary counts each word once", () => {
+  const { r } = play(fixed(6), (id, n) => (n === 1 ? G[+id.slice(1) % 3] : "easy"));
+  assert.deepEqual(firstPassTally(r), { forget: 2, remind: 2, easy: 2 });
+});
+
+test("HSK 4 lesson 2: 35 words, 16 forgotten once, starts at /35 and ends after 67 cards", () => {
+  const list = ids(35);
+  const forgot = new Set(list.slice(0, 16));
+  const { shown, r } = play(createRound(list), (id, n) => (forgot.has(id) && n === 1 ? "forget" : "easy"));
+  assert.equal(shown[0].view.total, 35);
+  assert.equal(r.answered, 35 + 16 * 2);
+});
+
+test("every round ends, even for someone who keeps getting words wrong for a while", () => {
+  for (let t = 0; t < 200; t++) {
+    const { r } = play(createRound(ids(1 + Math.floor(Math.random() * 40))), (id, n) => (n > 8 ? "easy" : pick(["forget", "forget", "remind"])));
+    assert.equal(isDone(r), true);
+  }
+});
+
+test("a long practice of 345 words finishes and every word ends known", () => {
+  const { r } = play(createRound(ids(345)), (id, n) => (n > 2 ? "easy" : pick(G)));
+  assert.equal(roundView(r).known, 345);
+});
+
+test("leaving early: a forgotten word known once is saved as Unsure, not known", async () => {
+  const { statusToSave } = await import("../lib/session.js");
+  let r = fixed(3);
+  r = answer(r, "forget"); r = answer(r, "easy"); r = answer(r, "easy"); // first pass
+  const after = answer(r, "easy"); // w0 known once, still needs one more
+  assert.equal(statusToSave(after, "w0", "easy"), "remind");
+  const done = answer(after, "easy"); // w0 known twice
+  assert.equal(statusToSave(done, "w0", "easy"), "easy");
+  assert.equal(statusToSave(r, "w1", "forget"), "forget");
 });
