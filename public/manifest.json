@@ -1,6 +1,6 @@
 {
-  "name": "HSK flashcards",
-  "short_name": "HSK cards",
+  "name": "HSK Flashcard",
+  "short_name": "HSK Flashcard",
   "description": "HSK 3 and HSK 4 Standard Course flashcards",
   "start_url": "/",
   "display": "standalone",

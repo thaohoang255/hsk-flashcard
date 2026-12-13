@@ -131,7 +131,7 @@ export default function Home() {
   return (
     <>
       <Head>
-        <title>HSK flashcards</title>
+        <title>HSK Flashcard</title>
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
       </Head>
       <main className="app">
@@ -167,7 +167,7 @@ function HomeScreen({ level, setLevel, progress, upTo, setUpTo, practiceCount, f
   return (
     <>
       <header className="home-head">
-        <h1>HSK flashcards</h1>
+        <h1>HSK Flashcard</h1>
         <div className="sub">Standard Course 3 and 4 · progress is saved on this device</div>
       </header>
 
