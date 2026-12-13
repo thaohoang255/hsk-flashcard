@@ -357,7 +357,6 @@ function Session({ session, progress, flip, onGrade, exit, again, startOver }) {
               <div className="txt">
                 <div className="k">Example</div>
                 <div className="zh han" lang="zh-CN">{w.ex}</div>
-                <div className="py">{w.exp}</div>
                 <div className="tr" lang="vi">{w.exvi}</div>
               </div>
               <SpeakBtn text={w.ex} label="Play example sentence" small />
